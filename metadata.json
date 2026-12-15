@@ -1,0 +1,6 @@
+{
+  "name": "Arya Skin, Cosmetic and Laser Clinic",
+  "description": "Official clinic website for Arya Skin, Cosmetic and Laser Clinic led by Dr. Suresh Pachare (MBBS, DDV), Dermatologist and Venereal Disease Specialist. Features online appointment booking, treatment catalog, patient portal, and administrative management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
