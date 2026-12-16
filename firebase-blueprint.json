@@ -337,7 +337,7 @@
   "firestore": {
     "/appointments/{appointmentId}": {
       "schema": { "$ref": "#/entities/Appointment" },
-      "description": "Clinic appointments created by visitors; readable, editable, and deletable strictly by the single verified clinic admin."
+      "description": "Clinic appointments created by visitors or signed-in patients; patients may read only their own bookings (patientUid == auth.uid), and only the single verified clinic admin can read all, edit, or delete bookings."
     },
     "/inquiries/{inquiryId}": {
       "schema": { "$ref": "#/entities/ContactInquiry" },

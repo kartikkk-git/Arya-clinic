@@ -62,6 +62,8 @@ function ClinicAppContent() {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [activePatient, setActivePatient] = useState<PatientAccount | null>(null);
+  const [patientLoading, setPatientLoading] = useState(false);
+  const [patientError, setPatientError] = useState('');
   const [sessionBookings, setSessionBookings] = useState<AppointmentRecord[]>([]);
 
   const [serviceFilterPreset, setServiceFilterPreset] = useState<ServiceCategory | 'All'>('All');
@@ -84,13 +86,23 @@ function ClinicAppContent() {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       setAuthReady(true);
+      setPatientError('');
 
       if (user && user.emailVerified) {
+        setPatientLoading(true);
         getOrCreatePatientProfile(user)
           .then((profile) => setActivePatient(profile))
-          .catch(() => setActivePatient(null));
+          .catch((err: unknown) => {
+            console.error('Failed to load patient profile:', err);
+            setActivePatient(null);
+            setPatientError(
+              err instanceof Error ? err.message : 'Unable to load your patient profile.'
+            );
+          })
+          .finally(() => setPatientLoading(false));
       } else {
         setActivePatient(null);
+        setPatientLoading(false);
       }
     });
     return unsubscribe;
@@ -107,6 +119,13 @@ function ClinicAppContent() {
       window.removeEventListener('hashchange', syncRoute);
     };
   }, []);
+
+  useEffect(() => {
+    if ((route === '/login' || route === '/register') && firebaseUser && activePatient) {
+      window.history.replaceState({}, '', '/patient-dashboard');
+      setRoute('/patient-dashboard');
+    }
+  }, [route, firebaseUser, activePatient]);
 
   const navigate = (
     target: RoutePath,
@@ -147,10 +166,41 @@ function ClinicAppContent() {
 
   // Protected Patient Dashboard Route (/patient-dashboard)
   if (route === '/patient-dashboard') {
-    if (!authReady) {
+    if (!authReady || (firebaseUser && patientLoading)) {
       return (
         <div className="min-h-screen flex items-center justify-center bg-slate-50">
           <p className="text-sm text-slate-600">Loading patient portal...</p>
+        </div>
+      );
+    }
+
+    if (firebaseUser && !activePatient) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
+          <div className="max-w-md w-full bg-white rounded-xl border border-slate-200 p-6 space-y-4">
+            <h1 className="text-lg font-bold text-slate-900">Unable to open Patient Portal</h1>
+            <p className="text-sm text-red-700 break-words">
+              {!firebaseUser.emailVerified
+                ? 'Your account email is not verified. Please sign in with a verified Google account.'
+                : patientError || 'Unable to load your patient record from Firestore.'}
+            </p>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => auth.signOut()}
+                className="px-4 py-2 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+              >
+                Sign Out
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="px-4 py-2 text-sm font-semibold text-slate-700 border border-slate-300 rounded-lg"
+              >
+                Clinic Website
+              </button>
+            </div>
+          </div>
         </div>
       );
     }
@@ -176,6 +226,7 @@ function ClinicAppContent() {
 
     return (
       <PatientDashboardPage
+        authReady={authReady}
         patient={activePatient}
         clinicSettings={clinicSettings}
         sessionBookings={sessionBookings}

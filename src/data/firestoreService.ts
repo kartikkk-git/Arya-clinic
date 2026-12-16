@@ -1,10 +1,9 @@
 import {
-  User,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
-  signInWithPopup,
   signOut,
+  User,
 } from 'firebase/auth';
 import {
   Timestamp,
@@ -20,12 +19,12 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import {
   OperationType,
   auth,
   db,
-  googleProvider,
   handleFirestoreError,
 } from '../firebase';
 import {
@@ -67,11 +66,6 @@ function toIsoString(val: unknown): string {
   }
   if (typeof val === 'string') return val;
   return new Date().toISOString();
-}
-
-export async function signInWithGooglePopup(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
 }
 
 export async function signInAdminWithEmailPassword(
@@ -286,6 +280,57 @@ export function subscribeAppointmentsRealtime(
           updatedAt: toIsoString(data.updatedAt),
         };
       });
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export function subscribePatientAppointmentsRealtime(
+  patientUid: string,
+  onData: (appointments: AppointmentRecord[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const path = 'appointments';
+  const q = query(
+    collection(db, path),
+    where('patientUid', '==', patientUid),
+    limit(100)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: AppointmentRecord[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          bookingRef: String(data.bookingRef || d.id),
+          patientUid: String(data.patientUid || ''),
+          patientName: String(data.patientName || ''),
+          age: Number(data.age || 0),
+          gender: (data.gender as GenderOption) || 'Prefer not to say',
+          email: String(data.email || ''),
+          phone: String(data.phone || ''),
+          serviceCategory: data.serviceCategory as ServiceCategory,
+          treatmentName: String(data.treatmentName || ''),
+          preferredDate: String(data.preferredDate || ''),
+          timeSlot: String(data.timeSlot || ''),
+          consultationType: (data.consultationType as ConsultationType) || 'New Consultation',
+          notes: String(data.notes || ''),
+          status: (data.status as AppointmentStatus) || 'Pending',
+          doctorNotes: String(data.doctorNotes || ''),
+          createdAt: toIsoString(data.createdAt),
+          updatedAt: toIsoString(data.updatedAt),
+        };
+      });
+      items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       onData(items);
     },
     (error) => {

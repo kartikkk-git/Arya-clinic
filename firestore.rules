@@ -198,11 +198,17 @@ service cloud.firestore {
     // --- Collection Rules ---
 
     // Appointments:
-    // Visitors can create a Pending booking without logging in.
-    // Only the single verified admin (kartikgaikwad7350@gmail.com) can read, edit, or delete bookings.
+    // 1) Visitors can create a Pending booking without signing in (patientUid == '').
+    // 2) Signed-in verified patients can create bookings linked to their own UID and read ONLY their own bookings.
+    // 3) Only the single verified admin (kartikgaikwad7350@gmail.com) can read all, edit, or delete bookings.
     match /appointments/{appointmentId} {
-      allow get: if isValidId(appointmentId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(appointmentId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().patientUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (
+        isVerifiedUser() && existing().patientUid == request.auth.uid
+      );
 
       allow create: if isValidId(appointmentId) &&
         isValidAppointment(incoming()) &&
@@ -212,7 +218,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (!isSignedIn() && incoming().patientUid == '') ||
-          (isVerifiedUser() && (incoming().patientUid == '' || incoming().patientUid == request.auth.uid))
+          (isVerifiedUser() && incoming().patientUid == request.auth.uid)
         );
 
       allow update: if isValidId(appointmentId) &&

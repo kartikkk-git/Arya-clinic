@@ -1,10 +1,10 @@
 # Firestore Security Specification
 
 ## 1. Data Invariants
-1. **Booking Creation Integrity**: Any visitor may create a document in `/appointments/{appointmentId}`, provided `status == 'Pending'`, `doctorNotes == ''`, `createdAt == request.time`, `updatedAt == request.time`, and all string fields adhere strictly to blueprint length and regex constraints.
-2. **No Public PII Exposure**: Unauthenticated visitors (`request.auth == null`) and non-admin signed-in users MUST NEVER read, list, update, or delete arbitrary bookings in `/appointments/{appointmentId}` or contact inquiries in `/inquiries/{inquiryId}`.
-3. **Admin-Only Management**: Only verified Firebase Auth admins (`kartikgaikwad7350@gmail.com` with `email_verified == true` or registered in `/admins/{uid}`) may read all appointments/inquiries, update appointment statuses/doctor notes, update inquiry statuses, delete appointments/inquiries, or modify `/settings/{settingId}`.
-4. **Patient Ownership Isolation**: Authenticated users in `/patients/{patientId}` may only read and write their own document (`request.auth.uid == patientId`) and list/get only appointments where `resource.data.patientUid == request.auth.uid`.
+1. **Booking Creation Integrity**: Any visitor may create a document in `/appointments/{appointmentId}`, provided `status == 'Pending'`, `doctorNotes == ''`, `createdAt == request.time`, `updatedAt == request.time`, and all string fields adhere strictly to blueprint length and regex constraints. Signed-in verified patients bind `patientUid == request.auth.uid`, while unauthenticated visitors must set `patientUid == ''`.
+2. **No Public PII Exposure**: Unauthenticated visitors (`request.auth == null`) MUST NEVER read, list, update, or delete bookings in `/appointments/{appointmentId}` or contact inquiries in `/inquiries/{inquiryId}`. Signed-in patients can ONLY read (`get`/`list`) appointments where `resource.data.patientUid == request.auth.uid`.
+3. **Admin-Only Management**: Only the single verified Firebase Auth admin (`kartikgaikwad7350@gmail.com` with `email_verified == true`) may read all appointments/inquiries, update appointment statuses/doctor notes, update inquiry statuses, delete appointments/inquiries, or modify `/settings/{settingId}`.
+4. **Patient Ownership Isolation**: Authenticated verified users in `/patients/{patientId}` may only read and write their own document (`request.auth.uid == patientId`), and in `/appointments/{appointmentId}` may only read appointments where `resource.data.patientUid == request.auth.uid` (never update or delete).
 5. **Immutable Audit Fields**: `createdAt`, `bookingRef`, `inquiryRef`, and `patientUid` / `uid` cannot be altered after document creation.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Must Return PERMISSION_DENIED)

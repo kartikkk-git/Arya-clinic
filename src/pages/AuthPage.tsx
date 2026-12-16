@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
+import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import { Calendar, LogIn, ShieldCheck } from 'lucide-react';
-import { signInWithGooglePopup } from '../data/firestoreService';
+import { auth } from '../firebase';
 import { RoutePath } from '../types';
 
 interface AuthPageProps {
@@ -8,27 +9,64 @@ interface AuthPageProps {
   onNavigate: (route: RoutePath) => void;
 }
 
+interface AuthErrorDetails {
+  code: string;
+  message: string;
+  guidance: string;
+}
+
 export function AuthPage({ onAuthComplete, onNavigate }: AuthPageProps) {
   const [signingIn, setSigningIn] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<AuthErrorDetails | null>(null);
 
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = () => {
     if (signingIn) return;
-    setError('');
+    setError(null);
     setSigningIn(true);
-    try {
-      await signInWithGooglePopup();
-      onAuthComplete();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('popup-closed-by-user')) {
-        setError('Sign-in window was closed before completing authentication.');
-      } else {
-        setError('Unable to sign in with Google right now. Please try again.');
-      }
-    } finally {
-      setSigningIn(false);
-    }
+
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+
+    // Called directly inside the click handler so browsers allow the auth pop-up
+    signInWithPopup(auth, provider)
+      .then(() => {
+        onAuthComplete();
+      })
+      .catch((err: unknown) => {
+        const firebaseErr = err as { code?: string; message?: string };
+        const code = firebaseErr?.code || 'auth/unknown-error';
+        const message =
+          firebaseErr?.message ||
+          (err instanceof Error ? err.message : String(err));
+
+        console.error('Google Sign-In failed:', {
+          code,
+          message,
+          hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+          error: err,
+        });
+
+        let guidance = 'Google sign-in could not be completed. Check the error details below.';
+        if (code === 'auth/popup-blocked') {
+          guidance =
+            'Pop-up was blocked by your browser. Please allow pop-ups for this website or open the site in Chrome or Safari.';
+        } else if (code === 'auth/popup-closed-by-user') {
+          guidance = 'The Google sign-in pop-up window was closed before completing sign-in.';
+        } else if (code === 'auth/cancelled-popup-request') {
+          guidance = 'Previous sign-in pop-up was cancelled. Please click Continue with Google once.';
+        } else if (code === 'auth/unauthorized-domain') {
+          const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+          guidance = `The domain "${host}" is not listed in Firebase Console → Authentication → Settings → Authorized domains.`;
+        } else if (code === 'auth/operation-not-allowed') {
+          guidance =
+            'Google sign-in provider is not enabled in Firebase Console → Authentication → Sign-in method.';
+        }
+
+        setError({ code, message, guidance });
+      })
+      .finally(() => {
+        setSigningIn(false);
+      });
   };
 
   return (
@@ -42,19 +80,19 @@ export function AuthPage({ onAuthComplete, onNavigate }: AuthPageProps) {
               Your private clinic profile with Dr. Suresh Pachare
             </h1>
             <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-              Sign in securely with Google to maintain your patient contact details, blood group,
-              and skin or medication allergies for faster clinic consultations.
+              Sign in securely with Google to view your own clinic appointments and maintain your
+              contact details, blood group, and skin or medication allergies.
             </p>
 
             <div className="pt-4 border-t border-slate-200 space-y-3 text-sm text-slate-600">
               <div className="flex items-start gap-2.5">
                 <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
-                <span>Private profile stored securely under your verified Google account</span>
+                <span>Private appointments &amp; profile accessible only to your signed-in account</span>
               </div>
               <div className="flex items-start gap-2.5">
                 <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
                 <span>
-                  Appointments can also be booked directly without creating an account
+                  Appointments can also be booked directly without signing in
                 </span>
               </div>
             </div>
@@ -65,16 +103,19 @@ export function AuthPage({ onAuthComplete, onNavigate }: AuthPageProps) {
             <div>
               <h2 className="text-xl font-bold text-slate-900">Sign in to Patient Portal</h2>
               <p className="text-sm text-slate-600 mt-1">
-                Use your Google account to access or register your patient profile.
+                Use your Google account to view your appointments and manage your patient profile.
               </p>
             </div>
 
             {error && (
               <div
                 role="alert"
-                className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-sm text-red-800 font-medium"
+                className="p-4 rounded-lg bg-red-50 border border-red-200 text-sm text-red-900 space-y-1.5"
               >
-                {error}
+                <p className="font-semibold">{error.guidance}</p>
+                <p className="font-[family-name:var(--font-mono)] text-xs text-red-800 break-words">
+                  {error.code}: {error.message}
+                </p>
               </div>
             )}
 

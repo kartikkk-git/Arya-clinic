@@ -1,12 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
+  CalendarClock,
   CheckCircle2,
   Clock,
   Home,
   LayoutDashboard,
   LogOut,
   Menu,
+  Search,
   ShieldCheck,
   User as UserIcon,
   X,
@@ -14,10 +16,12 @@ import {
 import { DOCTOR_PROFILE } from '../data/clinicData';
 import {
   signOutFirebase,
+  subscribePatientAppointmentsRealtime,
   updatePatientProfileInFirestore,
 } from '../data/firestoreService';
 import {
   AppointmentRecord,
+  AppointmentStatus,
   ClinicSettings,
   GenderOption,
   PatientAccount,
@@ -26,6 +30,7 @@ import {
 import { BrandMark } from '../components/BrandMark';
 
 interface PatientDashboardPageProps {
+  authReady: boolean;
   patient: PatientAccount;
   clinicSettings: ClinicSettings;
   sessionBookings: AppointmentRecord[];
@@ -34,9 +39,17 @@ interface PatientDashboardPageProps {
   onNavigate: (route: RoutePath) => void;
 }
 
-type PatientTab = 'overview' | 'profile';
+type PatientTab = 'overview' | 'appointments' | 'profile';
+
+const STATUS_TEXT_COLOR: Record<AppointmentStatus, string> = {
+  Pending: 'text-amber-700',
+  Confirmed: 'text-emerald-700',
+  Completed: 'text-slate-600',
+  Cancelled: 'text-red-700',
+};
 
 export function PatientDashboardPage({
+  authReady,
   patient,
   clinicSettings,
   sessionBookings,
@@ -46,6 +59,13 @@ export function PatientDashboardPage({
 }: PatientDashboardPageProps) {
   const [activeTab, setActiveTab] = useState<PatientTab>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  // Patient's own appointments from Firestore
+  const [cloudAppointments, setCloudAppointments] = useState<AppointmentRecord[]>([]);
+  const [loadingAppointments, setLoadingAppointments] = useState(true);
+  const [appointmentsError, setAppointmentsError] = useState('');
+  const [statusFilter, setStatusFilter] = useState<AppointmentStatus | 'All'>('All');
+  const [searchQuery, setSearchQuery] = useState('');
 
   // Profile editor state
   const [fullName, setFullName] = useState(patient.fullName);
@@ -66,6 +86,66 @@ export function PatientDashboardPage({
     setBloodGroup(patient.bloodGroup || '');
     setAllergies(patient.allergies || 'None reported');
   }, [patient]);
+
+  // Subscribe strictly to appointments belonging to this signed-in patient (enforced in firestore.rules)
+  useEffect(() => {
+    if (!authReady || !patient.uid) return;
+    setLoadingAppointments(true);
+    setAppointmentsError('');
+
+    const unsubscribe = subscribePatientAppointmentsRealtime(
+      patient.uid,
+      (items) => {
+        setCloudAppointments(items);
+        setLoadingAppointments(false);
+      },
+      (err) => {
+        console.error('Failed to load patient appointments:', err);
+        setAppointmentsError(err.message || 'Unable to load your appointments right now.');
+        setLoadingAppointments(false);
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [authReady, patient.uid]);
+
+  const myAppointments = useMemo(() => {
+    const byId = new Map<string, AppointmentRecord>();
+    for (const apt of sessionBookings) {
+      if (apt.patientUid === patient.uid) {
+        byId.set(apt.id, apt);
+      }
+    }
+    for (const apt of cloudAppointments) {
+      byId.set(apt.id, apt);
+    }
+    return Array.from(byId.values()).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    );
+  }, [cloudAppointments, sessionBookings, patient.uid]);
+
+  const upcomingCount = useMemo(
+    () =>
+      myAppointments.filter(
+        (a) => a.status === 'Pending' || a.status === 'Confirmed'
+      ).length,
+    [myAppointments]
+  );
+
+  const filteredAppointments = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return myAppointments.filter((apt) => {
+      const matchesStatus = statusFilter === 'All' || apt.status === statusFilter;
+      const matchesSearch =
+        !q ||
+        apt.bookingRef.toLowerCase().includes(q) ||
+        apt.treatmentName.toLowerCase().includes(q) ||
+        apt.serviceCategory.toLowerCase().includes(q);
+      return matchesStatus && matchesSearch;
+    });
+  }, [myAppointments, statusFilter, searchQuery]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -108,10 +188,23 @@ export function PatientDashboardPage({
     onLogout();
   };
 
-  const navItems: { id: PatientTab; label: string; icon: React.ReactNode }[] = [
+  const navItems: { id: PatientTab; label: string; icon: React.ReactNode; count?: number }[] = [
     { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="w-4 h-4" /> },
+    {
+      id: 'appointments',
+      label: 'My Appointments',
+      icon: <CalendarClock className="w-4 h-4" />,
+      count: upcomingCount,
+    },
     { id: 'profile', label: 'Patient Profile', icon: <UserIcon className="w-4 h-4" /> },
   ];
+
+  const activeTabLabel =
+    activeTab === 'overview'
+      ? 'Overview'
+      : activeTab === 'appointments'
+        ? 'My Appointments'
+        : 'Patient Profile';
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
@@ -156,14 +249,21 @@ export function PatientDashboardPage({
                 setActiveTab(item.id);
                 setSidebarOpen(false);
               }}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === item.id
                   ? 'bg-teal-50 text-teal-800'
                   : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
               }`}
             >
-              {item.icon}
-              <span>{item.label}</span>
+              <span className="inline-flex items-center gap-3">
+                {item.icon}
+                <span>{item.label}</span>
+              </span>
+              {item.count !== undefined && item.count > 0 && (
+                <span className="font-[family-name:var(--font-mono)] text-xs tabular-nums">
+                  {item.count}
+                </span>
+              )}
             </button>
           ))}
 
@@ -216,9 +316,7 @@ export function PatientDashboardPage({
             </button>
             <p className="text-sm text-slate-500 truncate">
               Patient Portal /{' '}
-              <span className="font-semibold text-slate-900">
-                {activeTab === 'overview' ? 'Overview' : 'Patient Profile'}
-              </span>
+              <span className="font-semibold text-slate-900">{activeTabLabel}</span>
             </p>
           </div>
 
@@ -233,6 +331,15 @@ export function PatientDashboardPage({
         </header>
 
         <main className="flex-1 p-4 sm:p-8 max-w-6xl w-full mx-auto space-y-8">
+          {appointmentsError && (
+            <div
+              role="alert"
+              className="p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800 font-medium"
+            >
+              {appointmentsError}
+            </div>
+          )}
+
           {activeTab === 'overview' && (
             <>
               <div>
@@ -244,8 +351,18 @@ export function PatientDashboardPage({
                 </p>
               </div>
 
-              {/* Populated Summary Cards */}
+              {/* Summary Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                <div className="bg-white rounded-xl border border-slate-200 p-5">
+                  <p className="text-xs font-medium text-slate-500">My Appointments</p>
+                  <p className="font-[family-name:var(--font-mono)] text-3xl font-semibold text-slate-900 mt-2 tabular-nums">
+                    {loadingAppointments ? '—' : myAppointments.length}
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    {upcomingCount} upcoming or pending review
+                  </p>
+                </div>
+
                 <div className="bg-white rounded-xl border border-slate-200 p-5">
                   <p className="text-xs font-medium text-slate-500">Patient Details</p>
                   <p className="text-lg font-bold text-slate-900 mt-2">
@@ -265,45 +382,49 @@ export function PatientDashboardPage({
                     {clinicSettings.opdEveningHours}
                   </p>
                 </div>
-
-                <div className="bg-white rounded-xl border border-slate-200 p-5">
-                  <p className="text-xs font-medium text-slate-500">Session Bookings</p>
-                  <p className="font-[family-name:var(--font-mono)] text-3xl font-semibold text-slate-900 mt-2 tabular-nums">
-                    {sessionBookings.length}
-                  </p>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Submitted during this visit
-                  </p>
-                </div>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 <div className="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-6 space-y-4">
                   <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-100">
                     <h2 className="text-base font-bold text-slate-900">
-                      Recent Booking Confirmations
+                      My Recent Appointments
                     </h2>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('/appointment')}
-                      className="text-xs font-semibold text-teal-800 hover:text-teal-950"
-                    >
-                      Book new consultation
-                    </button>
+                    {myAppointments.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('appointments')}
+                        className="text-xs font-semibold text-teal-800 hover:text-teal-950"
+                      >
+                        View all ({myAppointments.length})
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('/appointment')}
+                        className="text-xs font-semibold text-teal-800 hover:text-teal-950"
+                      >
+                        Book consultation
+                      </button>
+                    )}
                   </div>
 
-                  {sessionBookings.length === 0 ? (
+                  {loadingAppointments ? (
+                    <p className="py-6 text-sm text-slate-500">
+                      Loading your clinic appointments...
+                    </p>
+                  ) : myAppointments.length === 0 ? (
                     <div className="py-6 space-y-3">
                       <div className="flex items-start gap-3">
                         <ShieldCheck className="w-5 h-5 text-teal-700 shrink-0 mt-0.5" />
                         <div className="text-sm text-slate-600 space-y-1">
                           <p className="font-semibold text-slate-900">
-                            Strict Patient Record Confidentiality
+                            No appointments booked under this account yet
                           </p>
                           <p className="leading-relaxed">
-                            For patient privacy, submitted appointments are stored securely for
-                            review by Dr. Suresh Pachare&apos;s clinic desk only. Need to schedule
-                            a visit or request a reschedule?
+                            Any appointments you submit while signed in with Google will appear here
+                            automatically with live confirmation updates from Dr. Suresh
+                            Pachare&apos;s clinic desk.
                           </p>
                         </div>
                       </div>
@@ -326,7 +447,7 @@ export function PatientDashboardPage({
                     </div>
                   ) : (
                     <div className="divide-y divide-slate-100">
-                      {sessionBookings.map((apt) => (
+                      {myAppointments.slice(0, 5).map((apt) => (
                         <div
                           key={apt.id}
                           className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -344,13 +465,20 @@ export function PatientDashboardPage({
                               {' · '}
                               {apt.consultationType}
                             </p>
+                            {apt.doctorNotes && (
+                              <p className="text-xs text-teal-800">
+                                Clinic note: {apt.doctorNotes}
+                              </p>
+                            )}
                           </div>
                           <div className="sm:text-right shrink-0">
                             <p className="font-[family-name:var(--font-mono)] text-xs font-medium text-slate-900 tabular-nums">
                               {apt.preferredDate} · {apt.timeSlot}
                             </p>
-                            <p className="text-xs font-semibold text-amber-700 mt-1">
-                              {apt.status} Clinic Review
+                            <p
+                              className={`text-xs font-semibold mt-1 ${STATUS_TEXT_COLOR[apt.status]}`}
+                            >
+                              {apt.status}
                             </p>
                           </div>
                         </div>
@@ -399,6 +527,142 @@ export function PatientDashboardPage({
                 </div>
               </div>
             </>
+          )}
+
+          {activeTab === 'appointments' && (
+            <div className="space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-bold text-slate-900">My Appointments</h1>
+                  <p className="text-sm text-slate-600 mt-1">
+                    Showing appointments booked under {patient.email}. Only the clinic desk can
+                    confirm, reschedule, or cancel bookings.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/appointment')}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Calendar className="w-4 h-4" />
+                  <span>Book New Appointment</span>
+                </button>
+              </div>
+
+              <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  {(['All', 'Pending', 'Confirmed', 'Completed', 'Cancelled'] as const).map(
+                    (st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setStatusFilter(st)}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                          statusFilter === st
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    )
+                  )}
+                </div>
+
+                <div className="relative w-full md:w-72">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search reference ID or treatment..."
+                    className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-teal-700"
+                  />
+                </div>
+              </div>
+
+              <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-200">
+                {loadingAppointments ? (
+                  <div className="p-10 text-center text-sm text-slate-600">
+                    Loading your appointments...
+                  </div>
+                ) : filteredAppointments.length === 0 ? (
+                  <div className="p-10 text-center space-y-3">
+                    <p className="text-sm text-slate-600">
+                      {myAppointments.length === 0
+                        ? 'You have not booked any appointments under this account yet.'
+                        : 'No appointments match your current filter.'}
+                    </p>
+                    {myAppointments.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('/appointment')}
+                        className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+                      >
+                        Book Appointment
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  filteredAppointments.map((apt) => (
+                    <div key={apt.id} className="p-5 sm:p-6 space-y-2">
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                            <span className="font-[family-name:var(--font-mono)] font-medium text-slate-800">
+                              {apt.bookingRef}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className={`font-semibold ${STATUS_TEXT_COLOR[apt.status]}`}>
+                              {apt.status}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{apt.consultationType}</span>
+                          </div>
+                          <h3 className="text-base font-bold text-slate-900">
+                            {apt.treatmentName}
+                          </h3>
+                          <p className="text-sm text-slate-600">
+                            Department: {apt.serviceCategory} · Patient: {apt.patientName} (
+                            {apt.age} yrs)
+                          </p>
+                          {apt.notes && (
+                            <p className="text-xs text-slate-600 pt-1">
+                              Your note: {apt.notes}
+                            </p>
+                          )}
+                          {apt.doctorNotes && (
+                            <p className="text-xs text-teal-800 pt-1 font-medium">
+                              Clinic desk note: {apt.doctorNotes}
+                            </p>
+                          )}
+                        </div>
+                        <div className="sm:text-right shrink-0">
+                          <p className="font-[family-name:var(--font-mono)] text-xs font-semibold text-slate-900 tabular-nums">
+                            {apt.preferredDate}
+                          </p>
+                          <p className="font-[family-name:var(--font-mono)] text-xs text-slate-600 mt-0.5 tabular-nums">
+                            {apt.timeSlot}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <p className="text-xs text-slate-500">
+                Need to reschedule or cancel a confirmed slot? Contact the clinic desk via the{' '}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/contact')}
+                  className="font-semibold text-teal-800 hover:underline"
+                >
+                  Contact page
+                </button>
+                .
+              </p>
+            </div>
           )}
 
           {activeTab === 'profile' && (
