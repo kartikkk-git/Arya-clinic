@@ -28,13 +28,9 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'kartikgaikwad7350@gmail.com';
-    }
-
+    // Single authorized clinic admin (no additional admin sign-ups allowed)
     function isAdmin() {
-      return isBootstrappedAdmin() ||
-        (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+      return isVerifiedUser() && request.auth.token.email == 'kartikgaikwad7350@gmail.com';
     }
 
     function isOwner(uid) {
@@ -199,19 +195,11 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidAdminUser(data) {
-      return data.keys().hasAll(['email', 'role', 'createdAt']) &&
-        data.keys().hasOnly(['email', 'role', 'createdAt']) &&
-        data.email is string && data.email.size() >= 5 && data.email.size() <= 150 &&
-        data.role == 'admin' &&
-        data.createdAt is timestamp;
-    }
-
     // --- Collection Rules ---
 
     // Appointments:
-    // Visitors can create a Pending booking with strict schema validation.
-    // Only the clinic admin can read, edit, or delete bookings (no public PII exposure).
+    // Visitors can create a Pending booking without logging in.
+    // Only the single verified admin (kartikgaikwad7350@gmail.com) can read, edit, or delete bookings.
     match /appointments/{appointmentId} {
       allow get: if isValidId(appointmentId) && isAdmin();
       allow list: if isAdmin();
@@ -243,7 +231,7 @@ service cloud.firestore {
     }
 
     // Contact Inquiries:
-    // Visitors can submit an inquiry; only clinic admins can read, update, or delete inquiries.
+    // Visitors can submit an inquiry without logging in; only the admin can read, update, or delete.
     match /inquiries/{inquiryId} {
       allow get: if isValidId(inquiryId) && isAdmin();
       allow list: if isAdmin();
@@ -294,28 +282,12 @@ service cloud.firestore {
     match /settings/{settingId} {
       allow get: if isValidId(settingId) && settingId == 'clinic';
       allow list: if isAdmin();
-      allow create: if isValidId(settingId) &&
-        settingId == 'clinic' &&
-        isAdmin() &&
-        isValidClinicSettings(incoming()) &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(settingId) &&
+      allow create, update: if isValidId(settingId) &&
         settingId == 'clinic' &&
         isAdmin() &&
         isValidClinicSettings(incoming()) &&
         incoming().updatedAt == request.time;
       allow delete: if false;
-    }
-
-    // Admin Users Registry
-    match /admins/{adminUid} {
-      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
-      allow list: if isAdmin();
-      allow create, update: if isValidId(adminUid) &&
-        isAdmin() &&
-        isValidAdminUser(incoming()) &&
-        incoming().createdAt == request.time;
-      allow delete: if isValidId(adminUid) && isAdmin() && adminUid != request.auth.uid;
     }
   }
 }

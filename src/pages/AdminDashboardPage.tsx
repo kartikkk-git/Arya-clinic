@@ -10,6 +10,7 @@ import {
   LogOut,
   Mail,
   Menu,
+  RefreshCw,
   Search,
   Settings,
   Shield,
@@ -19,13 +20,15 @@ import {
   X,
 } from 'lucide-react';
 import {
-  ADMIN_PRIMARY_EMAIL,
   checkIsAdminUser,
   deleteAppointmentInFirestore,
   deleteInquiryInFirestore,
+  isAuthorizedAdminEmail,
   loadPatientsForAdmin,
   saveClinicSettingsToFirestore,
-  signInWithGooglePopup,
+  sendAdminPasswordReset,
+  sendAdminVerificationEmail,
+  signInAdminWithEmailPassword,
   signOutFirebase,
   subscribeAppointmentsRealtime,
   subscribeInquiriesRealtime,
@@ -73,10 +76,15 @@ export function AdminDashboardPage({
   onNavigate,
   onSettingsUpdated,
 }: AdminDashboardPageProps) {
-  const [adminCheckLoading, setAdminCheckLoading] = useState(true);
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
   const [authError, setAuthError] = useState('');
+  const [resetNotice, setResetNotice] = useState('');
   const [signingIn, setSigningIn] = useState(false);
+
+  const [verificationSent, setVerificationSent] = useState(false);
+  const [verificationStatus, setVerificationStatus] = useState('');
+  const [checkingVerify, setCheckingVerify] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -101,34 +109,16 @@ export function AdminDashboardPage({
   const [editingInqId, setEditingInqId] = useState<string | null>(null);
   const [inqNoteDraft, setInqNoteDraft] = useState('');
 
+  const isAdmin = checkIsAdminUser(firebaseUser);
+  const isUnverifiedAdminEmail = Boolean(
+    firebaseUser && !firebaseUser.emailVerified && isAuthorizedAdminEmail(firebaseUser)
+  );
+
   useEffect(() => {
     setSettingsForm(clinicSettings);
   }, [clinicSettings]);
 
-  // Verify admin authorization once auth is ready
-  useEffect(() => {
-    let active = true;
-    if (!authReady) return;
-    setAdminCheckLoading(true);
-    checkIsAdminUser(firebaseUser)
-      .then((allowed) => {
-        if (active) {
-          setIsAdmin(allowed);
-          setAdminCheckLoading(false);
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setIsAdmin(false);
-          setAdminCheckLoading(false);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [authReady, firebaseUser]);
-
-  // Live Firestore subscriptions for appointments and inquiries (strictly gated on authReady && isAdmin)
+  // Live Firestore subscriptions strictly gated on authReady && isAdmin
   useEffect(() => {
     if (!authReady || !firebaseUser || !isAdmin) return;
     setRealtimeError('');
@@ -155,29 +145,97 @@ export function AdminDashboardPage({
     };
   }, [authReady, firebaseUser, isAdmin]);
 
-  const handleAdminSignIn = async () => {
+  const handleAdminEmailLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (signingIn) return;
     setAuthError('');
+
+    if (!emailInput.trim() || !passwordInput) {
+      setAuthError('Enter both your admin email address and password.');
+      return;
+    }
+
     setSigningIn(true);
     try {
-      await signInWithGooglePopup();
+      const user = await signInAdminWithEmailPassword(emailInput, passwordInput);
+      setPasswordInput('');
+      if (!isAuthorizedAdminEmail(user)) {
+        await signOutFirebase();
+        setAuthError('This account is not authorized to access the clinic admin panel.');
+      }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('popup-closed-by-user')) {
-        setAuthError('Sign-in window was closed before completing authentication.');
+      const code = (err as { code?: string })?.code || '';
+      if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        setAuthError('Incorrect email or password.');
+      } else if (code === 'auth/too-many-requests') {
+        setAuthError('Too many failed attempts. Please wait a moment and try again.');
+      } else if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          'Email/Password sign-in is not enabled yet in Firebase Console → Authentication → Sign-in method.'
+        );
       } else {
-        setAuthError('Unable to sign in with Google. Please check popup permissions and try again.');
+        setAuthError('Unable to sign in. Please verify your credentials and try again.');
       }
     } finally {
       setSigningIn(false);
     }
   };
 
+  const handleForgotPassword = async () => {
+    setAuthError('');
+    setResetNotice('');
+    if (!emailInput.trim()) {
+      setAuthError('Enter your admin email address first to receive a password reset link.');
+      return;
+    }
+    try {
+      await sendAdminPasswordReset(emailInput);
+      setResetNotice('If that account exists in Firebase Auth, a password reset link has been sent.');
+    } catch {
+      setAuthError('Could not send password reset email. Check that Email/Password auth is enabled.');
+    }
+  };
+
+  const handleSendVerification = async () => {
+    if (!firebaseUser) return;
+    setVerificationStatus('');
+    try {
+      await sendAdminVerificationEmail(firebaseUser);
+      setVerificationSent(true);
+      setVerificationStatus('Verification link sent to your email inbox.');
+    } catch {
+      setVerificationStatus('Could not send verification email right now. Please try again shortly.');
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    if (!firebaseUser || checkingVerify) return;
+    setCheckingVerify(true);
+    setVerificationStatus('');
+    try {
+      await firebaseUser.reload();
+      await firebaseUser.getIdToken(true);
+      if (firebaseUser.emailVerified) {
+        window.location.reload();
+      } else {
+        setVerificationStatus('Email is still unverified. Please click the link in your inbox first.');
+      }
+    } catch {
+      setVerificationStatus('Unable to refresh status. Please sign out and sign back in.');
+    } finally {
+      setCheckingVerify(false);
+    }
+  };
+
   const handleSignOut = async () => {
     await signOutFirebase();
-    setIsAdmin(false);
     setAppointments([]);
     setInquiries([]);
+    setPatients([]);
   };
 
   const stats = useMemo(() => {
@@ -295,7 +353,7 @@ export function AdminDashboardPage({
   };
 
   // Loading state while verifying Firebase Auth session
-  if (!authReady || adminCheckLoading) {
+  if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
         <div className="w-full max-w-md bg-white rounded-xl border border-slate-200 p-8 text-center space-y-3">
@@ -308,7 +366,7 @@ export function AdminDashboardPage({
     );
   }
 
-  // Firebase Auth Gate: Not signed in
+  // Firebase Email & Password Sign-In Gate (no sign-up allowed)
   if (!firebaseUser) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
@@ -318,15 +376,14 @@ export function AdminDashboardPage({
               <Shield className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-lg font-bold text-slate-900">Admin Sign In Required</h1>
+              <h1 className="text-lg font-bold text-slate-900">Clinic Admin Sign In</h1>
               <p className="text-xs text-slate-500">Arya Skin, Cosmetic and Laser Clinic</p>
             </div>
           </div>
 
           <p className="text-sm text-slate-600 leading-relaxed">
-            This administration dashboard is protected by Firebase Authentication. Sign in with
-            your authorized clinic administrator Google account to view real-time bookings and
-            patient inquiries.
+            Sign in with your authorized administrator email and password to manage clinic
+            appointments, patient inquiries, and clinic settings.
           </p>
 
           {authError && (
@@ -338,15 +395,69 @@ export function AdminDashboardPage({
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={signingIn}
-            onClick={handleAdminSignIn}
-            className="w-full py-3 px-4 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-lg transition-colors inline-flex items-center justify-center gap-2"
-          >
-            <LogIn className="w-4 h-4" />
-            <span>{signingIn ? 'Signing in...' : 'Sign in with Google'}</span>
-          </button>
+          {resetNotice && (
+            <div className="p-3 rounded-lg bg-teal-50 border border-teal-200 text-xs font-medium text-teal-900">
+              {resetNotice}
+            </div>
+          )}
+
+          <form onSubmit={handleAdminEmailLogin} noValidate className="space-y-4">
+            <div>
+              <label
+                htmlFor="admin-email"
+                className="block text-sm font-medium text-slate-700 mb-1.5"
+              >
+                Admin Email
+              </label>
+              <input
+                id="admin-email"
+                type="email"
+                autoComplete="email"
+                required
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
+                placeholder="Enter administrator email"
+                className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-teal-700"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label
+                  htmlFor="admin-password"
+                  className="block text-sm font-medium text-slate-700"
+                >
+                  Password
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void handleForgotPassword()}
+                  className="text-xs font-medium text-teal-800 hover:text-teal-950"
+                >
+                  Forgot password?
+                </button>
+              </div>
+              <input
+                id="admin-password"
+                type="password"
+                autoComplete="current-password"
+                required
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                placeholder="Enter administrator password"
+                className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-teal-700"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={signingIn}
+              className="w-full py-3 px-4 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-lg transition-colors inline-flex items-center justify-center gap-2"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>{signingIn ? 'Signing in...' : 'Sign In to Admin Panel'}</span>
+            </button>
+          </form>
 
           <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
             <button
@@ -362,7 +473,74 @@ export function AdminDashboardPage({
     );
   }
 
-  // Firebase Auth Gate: Signed in, but NOT the authorized admin account
+  // Email verification required for newly created Email/Password admin account
+  if (isUnverifiedAdminEmail) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white rounded-xl border border-slate-200 p-7 sm:p-8 space-y-5">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+              <Mail className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold text-slate-900">Verify Admin Email</h1>
+              <p className="text-xs text-slate-500">{firebaseUser.email}</p>
+            </div>
+          </div>
+
+          <p className="text-sm text-slate-600 leading-relaxed">
+            For security, Firestore rules require a verified email before granting read or write
+            access to patient bookings. Send a verification email and click the link in your inbox,
+            then refresh below.
+          </p>
+
+          {verificationStatus && (
+            <div className="p-3 rounded-lg bg-teal-50 border border-teal-200 text-xs font-medium text-teal-900">
+              {verificationStatus}
+            </div>
+          )}
+
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => void handleSendVerification()}
+              className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
+            >
+              {verificationSent ? 'Resend Verification Email' : 'Send Verification Email'}
+            </button>
+            <button
+              type="button"
+              disabled={checkingVerify}
+              onClick={() => void handleRefreshVerification()}
+              className="w-full py-2.5 px-4 text-sm font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors inline-flex items-center justify-center gap-2"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>{checkingVerify ? 'Checking...' : "I've Verified — Continue"}</span>
+            </button>
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="font-medium text-slate-600 hover:text-slate-900"
+            >
+              Sign Out
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('/')}
+              className="font-medium text-slate-600 hover:text-slate-900"
+            >
+              Public Website
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Signed in as non-admin account
   if (!isAdmin) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
@@ -378,19 +556,17 @@ export function AdminDashboardPage({
           </div>
 
           <p className="text-sm text-slate-600 leading-relaxed">
-            You are signed in as{' '}
-            <strong className="font-semibold text-slate-900">{firebaseUser.email}</strong>, which
-            does not have clinic administrator access. Please sign in with the authorized admin
-            account ({ADMIN_PRIMARY_EMAIL}).
+            This account ({firebaseUser.email}) does not have administrator permissions for Arya
+            Skin, Cosmetic and Laser Clinic.
           </p>
 
           <div className="flex flex-col sm:flex-row gap-3 pt-2">
             <button
               type="button"
-              onClick={handleSignOut}
+              onClick={() => void handleSignOut()}
               className="flex-1 py-2.5 px-4 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
             >
-              Switch Account
+              Sign Out
             </button>
             <button
               type="button"
@@ -494,7 +670,7 @@ export function AdminDashboardPage({
           </button>
           <button
             type="button"
-            onClick={handleSignOut}
+            onClick={() => void handleSignOut()}
             className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-slate-900 hover:text-white"
           >
             <LogOut className="w-4 h-4" />

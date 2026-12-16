@@ -1,4 +1,11 @@
-import { User, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  User,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
 import {
   Timestamp,
   collection,
@@ -67,22 +74,33 @@ export async function signInWithGooglePopup(): Promise<User> {
   return result.user;
 }
 
+export async function signInAdminWithEmailPassword(
+  email: string,
+  password: string
+): Promise<User> {
+  const result = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return result.user;
+}
+
+export async function sendAdminVerificationEmail(user: User): Promise<void> {
+  await sendEmailVerification(user);
+}
+
+export async function sendAdminPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
+}
+
 export async function signOutFirebase(): Promise<void> {
   await signOut(auth);
 }
 
-export async function checkIsAdminUser(user: User | null): Promise<boolean> {
-  if (!user || !user.emailVerified) return false;
-  if (user.email?.toLowerCase() === ADMIN_PRIMARY_EMAIL.toLowerCase()) {
-    return true;
-  }
-  const path = `admins/${user.uid}`;
-  try {
-    const snap = await getDoc(doc(db, 'admins', user.uid));
-    return snap.exists();
-  } catch {
-    return false;
-  }
+export function isAuthorizedAdminEmail(user: User | null): boolean {
+  if (!user || !user.email) return false;
+  return user.email.toLowerCase() === ADMIN_PRIMARY_EMAIL.toLowerCase();
+}
+
+export function checkIsAdminUser(user: User | null): boolean {
+  return Boolean(user && user.emailVerified && isAuthorizedAdminEmail(user));
 }
 
 // --- Clinic Settings ---
