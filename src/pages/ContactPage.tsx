@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Clock, Mail, MapPin, Phone, Send, ExternalLink } from 'lucide-react';
-import { createInquiry } from '../data/storage';
+import { createInquiryInFirestore } from '../data/firestoreService';
 import { ClinicSettings, ContactInquiry } from '../types';
 
 interface ContactPageProps {
@@ -13,6 +13,7 @@ export function ContactPage({ clinicSettings }: ContactPageProps) {
   const [phone, setPhone] = useState('');
   const [subject, setSubject] = useState('General Consultation Inquiry');
   const [message, setMessage] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [submittedInquiry, setSubmittedInquiry] = useState<ContactInquiry | null>(null);
 
@@ -27,11 +28,12 @@ export function ContactPage({ clinicSettings }: ContactPageProps) {
   const osmEmbedUrl = `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${clinicSettings.mapLat}%2C${clinicSettings.mapLng}`;
   const osmDirectUrl = `https://www.openstreetmap.org/?mlat=${clinicSettings.mapLat}&mlon=${clinicSettings.mapLng}#map=${clinicSettings.mapZoom}/${clinicSettings.mapLat}/${clinicSettings.mapLng}`;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError('');
 
-    if (!fullName.trim()) {
+    if (fullName.trim().length < 2) {
       setError('Please enter your full name.');
       return;
     }
@@ -44,19 +46,26 @@ export function ContactPage({ clinicSettings }: ContactPageProps) {
       return;
     }
 
-    const saved = createInquiry({
-      fullName: fullName.trim(),
-      email: email.trim().toLowerCase(),
-      phone: phone.trim() || 'Not provided',
-      subject,
-      message: message.trim(),
-    });
+    setSubmitting(true);
+    try {
+      const saved = await createInquiryInFirestore({
+        fullName: fullName.trim(),
+        email: email.trim().toLowerCase(),
+        phone: phone.trim() || 'Not provided',
+        subject,
+        message: message.trim(),
+      });
 
-    setSubmittedInquiry(saved);
-    setFullName('');
-    setEmail('');
-    setPhone('');
-    setMessage('');
+      setSubmittedInquiry(saved);
+      setFullName('');
+      setEmail('');
+      setPhone('');
+      setMessage('');
+    } catch {
+      setError('Unable to send your inquiry right now. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -83,7 +92,7 @@ export function ContactPage({ clinicSettings }: ContactPageProps) {
           <div className="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-6 sm:p-8">
             <h2 className="text-lg font-bold text-slate-900 mb-1">Send a Clinic Inquiry</h2>
             <p className="text-sm text-slate-600 mb-6">
-              Messages submitted here are logged directly for review by the clinic front desk.
+              Messages submitted here are delivered securely to the clinic administrator.
             </p>
 
             {submittedInquiry ? (
@@ -97,7 +106,7 @@ export function ContactPage({ clinicSettings }: ContactPageProps) {
                     <p className="text-sm text-slate-600 mt-1">
                       Reference{' '}
                       <span className="font-[family-name:var(--font-mono)] font-medium text-slate-900">
-                        {submittedInquiry.id}
+                        {submittedInquiry.inquiryRef}
                       </span>{' '}
                       has been recorded under &ldquo;{submittedInquiry.subject}&rdquo;. Our
                       reception team will review your message promptly.
@@ -132,6 +141,7 @@ export function ContactPage({ clinicSettings }: ContactPageProps) {
                       id="inq-name"
                       type="text"
                       required
+                      maxLength={100}
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
                       placeholder="Full name"
@@ -146,6 +156,7 @@ export function ContactPage({ clinicSettings }: ContactPageProps) {
                       id="inq-email"
                       type="email"
                       required
+                      maxLength={150}
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="you@example.com"
@@ -162,6 +173,7 @@ export function ContactPage({ clinicSettings }: ContactPageProps) {
                     <input
                       id="inq-phone"
                       type="tel"
+                      maxLength={30}
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
                       placeholder="Your preferred phone number"
@@ -195,6 +207,7 @@ export function ContactPage({ clinicSettings }: ContactPageProps) {
                     id="inq-message"
                     rows={4}
                     required
+                    maxLength={2000}
                     value={message}
                     onChange={(e) => setMessage(e.target.value)}
                     placeholder="Write your question or request for the clinic team..."
@@ -205,10 +218,11 @@ export function ContactPage({ clinicSettings }: ContactPageProps) {
                 <div className="pt-2">
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    disabled={submitting}
+                    className="inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
                     <Send className="w-4 h-4" />
-                    <span>Submit Inquiry</span>
+                    <span>{submitting ? 'Sending...' : 'Submit Inquiry'}</span>
                   </button>
                 </div>
               </form>

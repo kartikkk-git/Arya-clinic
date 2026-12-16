@@ -1,25 +1,25 @@
 import React, { useState } from 'react';
 import { Menu, X } from 'lucide-react';
-import { PatientSession, RoutePath } from '../types';
+import { RoutePath } from '../types';
 import { BrandMark } from './BrandMark';
 
 interface NavbarProps {
   currentRoute: RoutePath;
   onNavigate: (route: RoutePath) => void;
-  session: PatientSession | null;
+  isPatientSignedIn: boolean;
 }
 
-export function Navbar({ currentRoute, onNavigate, session }: NavbarProps) {
+export function Navbar({ currentRoute, onNavigate, isPatientSignedIn }: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const portalTarget: RoutePath = session ? '/patient-dashboard' : '/login';
+  const portalTarget: RoutePath = isPatientSignedIn ? '/patient-dashboard' : '/login';
   const navLinks: { label: string; route: RoutePath; activeMatch: RoutePath[] }[] = [
     { label: 'Home', route: '/', activeMatch: ['/'] },
     { label: 'About Doctor', route: '/about', activeMatch: ['/about'] },
     { label: 'Services', route: '/services', activeMatch: ['/services'] },
     { label: 'Contact', route: '/contact', activeMatch: ['/contact'] },
     {
-      label: session ? 'Dashboard' : 'Patient Portal',
+      label: isPatientSignedIn ? 'Dashboard' : 'Patient Portal',
       route: portalTarget,
       activeMatch: ['/login', '/register', '/patient-dashboard'],
     },

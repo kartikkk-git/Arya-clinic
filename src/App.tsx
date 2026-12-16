@@ -4,6 +4,9 @@
  */
 
 import React, { useEffect, useState } from 'react';
+import { User, onAuthStateChanged } from 'firebase/auth';
+import { auth } from './firebase';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
 import { HomePage } from './pages/HomePage';
@@ -15,14 +18,14 @@ import { AuthPage } from './pages/AuthPage';
 import { PatientDashboardPage } from './pages/PatientDashboardPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import {
-  getActivePatient,
-  getActiveSession,
-  getClinicSettings,
-} from './data/storage';
+  DEFAULT_CLINIC_SETTINGS,
+  getClinicSettingsFromFirestore,
+  getOrCreatePatientProfile,
+} from './data/firestoreService';
 import {
+  AppointmentRecord,
   ClinicSettings,
   PatientAccount,
-  PatientSession,
   RoutePath,
   ServiceCategory,
 } from './types';
@@ -51,17 +54,16 @@ function resolveCurrentRoute(): RoutePath {
   return '/';
 }
 
-export default function App() {
+function ClinicAppContent() {
   const [route, setRoute] = useState<RoutePath>(() => resolveCurrentRoute());
-  const [clinicSettings, setClinicSettings] = useState<ClinicSettings>(() =>
-    getClinicSettings()
+  const [clinicSettings, setClinicSettings] = useState<ClinicSettings>(
+    DEFAULT_CLINIC_SETTINGS
   );
-  const [session, setSession] = useState<PatientSession | null>(() => getActiveSession());
-  const [activePatient, setActivePatient] = useState<PatientAccount | null>(() =>
-    getActivePatient()
-  );
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [activePatient, setActivePatient] = useState<PatientAccount | null>(null);
+  const [sessionBookings, setSessionBookings] = useState<AppointmentRecord[]>([]);
 
-  // Contextual navigation presets (e.g. clicking a specific service -> Appointment or Services filter)
   const [serviceFilterPreset, setServiceFilterPreset] = useState<ServiceCategory | 'All'>('All');
   const [appointmentCategoryPreset, setAppointmentCategoryPreset] = useState<
     ServiceCategory | undefined
@@ -70,11 +72,33 @@ export default function App() {
     string | undefined
   >(undefined);
 
+  // Load clinic operational settings from Firestore on boot
+  useEffect(() => {
+    getClinicSettingsFromFirestore()
+      .then((settings) => setClinicSettings(settings))
+      .catch(() => setClinicSettings(DEFAULT_CLINIC_SETTINGS));
+  }, []);
+
+  // Auth readiness gate with onAuthStateChanged
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+
+      if (user && user.emailVerified) {
+        getOrCreatePatientProfile(user)
+          .then((profile) => setActivePatient(profile))
+          .catch(() => setActivePatient(null));
+      } else {
+        setActivePatient(null);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
   useEffect(() => {
     const syncRoute = () => {
       setRoute(resolveCurrentRoute());
-      setSession(getActiveSession());
-      setActivePatient(getActivePatient());
     };
     window.addEventListener('popstate', syncRoute);
     window.addEventListener('hashchange', syncRoute);
@@ -101,27 +125,20 @@ export default function App() {
       window.history.pushState({}, '', target);
     }
     setRoute(target);
-    setSession(getActiveSession());
-    setActivePatient(getActivePatient());
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleAuthSuccess = (patient: PatientAccount) => {
-    setActivePatient(patient);
-    setSession(getActiveSession());
-    navigate('/patient-dashboard');
-  };
-
-  const handleLogout = () => {
-    setActivePatient(null);
-    setSession(null);
-    navigate('/');
+  const handleBookingCreated = (record: AppointmentRecord) => {
+    setSessionBookings((prev) => [record, ...prev]);
   };
 
   // Hidden Admin Dashboard Route (/admin)
   if (route === '/admin') {
     return (
       <AdminDashboardPage
+        authReady={authReady}
+        firebaseUser={firebaseUser}
+        clinicSettings={clinicSettings}
         onNavigate={(target) => navigate(target)}
         onSettingsUpdated={(updated) => setClinicSettings(updated)}
       />
@@ -130,14 +147,25 @@ export default function App() {
 
   // Protected Patient Dashboard Route (/patient-dashboard)
   if (route === '/patient-dashboard') {
-    if (!activePatient) {
+    if (!authReady) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-slate-50">
+          <p className="text-sm text-slate-600">Loading patient portal...</p>
+        </div>
+      );
+    }
+
+    if (!firebaseUser || !activePatient) {
       return (
         <div className="min-h-screen flex flex-col bg-white">
-          <Navbar currentRoute="/login" onNavigate={navigate} session={null} />
+          <Navbar
+            currentRoute="/login"
+            onNavigate={navigate}
+            isPatientSignedIn={false}
+          />
           <main className="flex-1">
             <AuthPage
-              initialMode="login"
-              onAuthSuccess={handleAuthSuccess}
+              onAuthComplete={() => navigate('/patient-dashboard')}
               onNavigate={navigate}
             />
           </main>
@@ -149,11 +177,13 @@ export default function App() {
     return (
       <PatientDashboardPage
         patient={activePatient}
-        onPatientUpdated={(updated) => {
-          setActivePatient(updated);
-          setSession(getActiveSession());
+        clinicSettings={clinicSettings}
+        sessionBookings={sessionBookings}
+        onPatientUpdated={(updated) => setActivePatient(updated)}
+        onLogout={() => {
+          setActivePatient(null);
+          navigate('/');
         }}
-        onLogout={handleLogout}
         onNavigate={(target) => navigate(target)}
       />
     );
@@ -162,7 +192,11 @@ export default function App() {
   // Public Clinic Website Shell
   return (
     <div className="min-h-screen flex flex-col bg-white text-slate-900">
-      <Navbar currentRoute={route} onNavigate={navigate} session={session} />
+      <Navbar
+        currentRoute={route}
+        onNavigate={navigate}
+        isPatientSignedIn={Boolean(firebaseUser && activePatient)}
+      />
       <main className="flex-1">
         {route === '/' && (
           <HomePage onNavigate={navigate} clinicSettings={clinicSettings} />
@@ -180,6 +214,8 @@ export default function App() {
           <AppointmentPage
             onNavigate={navigate}
             clinicSettings={clinicSettings}
+            activePatient={activePatient}
+            onBookingCreated={handleBookingCreated}
             presetCategory={appointmentCategoryPreset}
             presetTreatment={appointmentTreatmentPreset}
           />
@@ -187,13 +223,20 @@ export default function App() {
         {route === '/contact' && <ContactPage clinicSettings={clinicSettings} />}
         {(route === '/login' || route === '/register') && (
           <AuthPage
-            initialMode={route === '/register' ? 'register' : 'login'}
-            onAuthSuccess={handleAuthSuccess}
+            onAuthComplete={() => navigate('/patient-dashboard')}
             onNavigate={navigate}
           />
         )}
       </main>
       <Footer onNavigate={navigate} clinicSettings={clinicSettings} />
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <ClinicAppContent />
+    </ErrorBoundary>
   );
 }

@@ -24,12 +24,15 @@ export type AppointmentStatus =
 
 export type ConsultationType = 'New Consultation' | 'Follow-Up Visit';
 
+export type GenderOption = 'Female' | 'Male' | 'Other' | 'Prefer not to say';
+
 export interface AppointmentRecord {
   id: string;
-  patientId?: string;
+  bookingRef: string;
+  patientUid: string;
   patientName: string;
   age: number;
-  gender: string;
+  gender: GenderOption;
   email: string;
   phone: string;
   serviceCategory: ServiceCategory;
@@ -39,42 +42,38 @@ export interface AppointmentRecord {
   consultationType: ConsultationType;
   notes: string;
   status: AppointmentStatus;
-  doctorNotes?: string;
+  doctorNotes: string;
   createdAt: string;
+  updatedAt: string;
 }
 
 export interface PatientAccount {
-  id: string;
+  uid: string;
   fullName: string;
   email: string;
   phone: string;
   age: number;
-  gender: string;
-  bloodGroup?: string;
-  allergies?: string;
-  passwordHash: string;
+  gender: GenderOption;
+  bloodGroup: string;
+  allergies: string;
   createdAt: string;
-}
-
-export interface PatientSession {
-  patientId: string;
-  email: string;
-  fullName: string;
-  signedInAt: string;
+  updatedAt: string;
 }
 
 export type InquiryStatus = 'New' | 'Reviewed' | 'Replied';
 
 export interface ContactInquiry {
   id: string;
+  inquiryRef: string;
   fullName: string;
   email: string;
   phone: string;
   subject: string;
   message: string;
   status: InquiryStatus;
-  adminNote?: string;
+  adminNote: string;
   createdAt: string;
+  updatedAt: string;
 }
 
 export interface ClinicSettings {
@@ -92,5 +91,4 @@ export interface ClinicSettings {
   mapLat: number;
   mapLng: number;
   mapZoom: number;
-  adminPasscode: string;
 }

@@ -6,11 +6,13 @@ import {
   SERVICE_CATEGORIES,
   TIME_SLOTS,
 } from '../data/clinicData';
-import { createAppointment, getActivePatient } from '../data/storage';
+import { createAppointmentInFirestore } from '../data/firestoreService';
 import {
   AppointmentRecord,
   ClinicSettings,
   ConsultationType,
+  GenderOption,
+  PatientAccount,
   RoutePath,
   ServiceCategory,
 } from '../types';
@@ -18,6 +20,8 @@ import {
 interface AppointmentPageProps {
   onNavigate: (route: RoutePath) => void;
   clinicSettings: ClinicSettings;
+  activePatient: PatientAccount | null;
+  onBookingCreated?: (record: AppointmentRecord) => void;
   presetCategory?: ServiceCategory;
   presetTreatment?: string;
 }
@@ -33,18 +37,16 @@ function getTodayDateString(): string {
 export function AppointmentPage({
   onNavigate,
   clinicSettings,
+  activePatient,
+  onBookingCreated,
   presetCategory,
   presetTreatment,
 }: AppointmentPageProps) {
-  const activePatient = getActivePatient();
-
   const [patientName, setPatientName] = useState(activePatient?.fullName || '');
   const [age, setAge] = useState(activePatient ? String(activePatient.age) : '');
-  const [gender, setGender] = useState(activePatient?.gender || 'Female');
+  const [gender, setGender] = useState<GenderOption>(activePatient?.gender || 'Female');
   const [email, setEmail] = useState(activePatient?.email || '');
-  const [phone, setPhone] = useState(
-    activePatient && activePatient.phone !== 'Provided at reception' ? activePatient.phone : ''
-  );
+  const [phone, setPhone] = useState(activePatient?.phone || '');
   const [serviceCategory, setServiceCategory] = useState<ServiceCategory>(
     presetCategory || 'Skin'
   );
@@ -56,12 +58,21 @@ export function AppointmentPage({
   const [consultationType, setConsultationType] =
     useState<ConsultationType>('New Consultation');
   const [notes, setNotes] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [confirmedBooking, setConfirmedBooking] = useState<AppointmentRecord | null>(null);
 
   const categoryTreatments = SERVICE_CATALOG.filter(
     (s) => s.category === serviceCategory
   );
+
+  useEffect(() => {
+    if (activePatient) {
+      setPatientName((prev) => prev || activePatient.fullName);
+      setEmail((prev) => prev || activePatient.email);
+      if (activePatient.phone) setPhone((prev) => prev || activePatient.phone);
+    }
+  }, [activePatient]);
 
   useEffect(() => {
     if (presetCategory) {
@@ -80,13 +91,14 @@ export function AppointmentPage({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setErrorMessage('');
 
     const parsedAge = Number(age);
-    if (!patientName.trim()) {
-      setErrorMessage('Please enter the patient full name.');
+    if (patientName.trim().length < 2) {
+      setErrorMessage('Please enter the patient full name (at least 2 characters).');
       return;
     }
     if (!Number.isFinite(parsedAge) || parsedAge < 1 || parsedAge > 115) {
@@ -98,7 +110,7 @@ export function AppointmentPage({
       return;
     }
     if (!phone.trim() || phone.trim().length < 7) {
-      setErrorMessage('Please provide a contact number so the clinic desk can coordinate your visit.');
+      setErrorMessage('Please provide a valid contact number (at least 7 digits).');
       return;
     }
     if (!preferredDate || preferredDate < getTodayDateString()) {
@@ -110,23 +122,32 @@ export function AppointmentPage({
       return;
     }
 
-    const saved = createAppointment({
-      patientId: activePatient?.id,
-      patientName: patientName.trim(),
-      age: parsedAge,
-      gender,
-      email: email.trim().toLowerCase(),
-      phone: phone.trim(),
-      serviceCategory,
-      treatmentName,
-      preferredDate,
-      timeSlot,
-      consultationType,
-      notes: notes.trim() || 'No additional notes provided.',
-    });
+    setSubmitting(true);
+    try {
+      const saved = await createAppointmentInFirestore({
+        patientName: patientName.trim(),
+        age: parsedAge,
+        gender,
+        email: email.trim().toLowerCase(),
+        phone: phone.trim(),
+        serviceCategory,
+        treatmentName,
+        preferredDate,
+        timeSlot,
+        consultationType,
+        notes: notes.trim(),
+      });
 
-    setConfirmedBooking(saved);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+      setConfirmedBooking(saved);
+      onBookingCreated?.(saved);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      setErrorMessage(
+        'Could not save your booking to the clinic database. Please verify your details and try again.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleBookAnother = () => {
@@ -149,7 +170,7 @@ export function AppointmentPage({
           </h1>
           <p className="text-base text-slate-600 leading-relaxed">
             Schedule your appointment with {DOCTOR_PROFILE.name} ({DOCTOR_PROFILE.qualification}).
-            Your booking is saved immediately and visible in your Patient Dashboard.
+            Your booking is securely transmitted to the clinic&apos;s live appointment desk.
           </p>
         </div>
 
@@ -159,14 +180,14 @@ export function AppointmentPage({
               <CheckCircle2 className="w-8 h-8 text-teal-700 shrink-0 mt-0.5" />
               <div>
                 <p className="text-xs font-medium text-teal-800 mb-1">
-                  Appointment Request Saved
+                  Appointment Request Submitted
                 </p>
                 <h2 className="text-2xl font-bold text-slate-900">
-                  Your consultation slot is reserved
+                  Your consultation request is recorded
                 </h2>
                 <p className="text-sm text-slate-600 mt-1">
-                  Please note your reference ID below and arrive 10 minutes prior to your scheduled
-                  OPD slot at {clinicSettings.clinicName}.
+                  Please save your reference ID below. {clinicSettings.clinicName}&apos;s front desk
+                  will review and confirm your OPD slot.
                 </p>
               </div>
             </div>
@@ -175,7 +196,7 @@ export function AppointmentPage({
               <div>
                 <dt className="text-xs text-slate-500">Booking Reference ID</dt>
                 <dd className="font-[family-name:var(--font-mono)] font-medium text-slate-900 mt-1 tabular-nums">
-                  {confirmedBooking.id}
+                  {confirmedBooking.bookingRef}
                 </dd>
               </div>
               <div>
@@ -213,18 +234,18 @@ export function AppointmentPage({
             <div className="pt-6 flex flex-wrap items-center gap-4">
               <button
                 type="button"
-                onClick={() => onNavigate(activePatient ? '/patient-dashboard' : '/login')}
-                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                onClick={handleBookAnother}
+                className="px-5 py-2.5 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                <span>{activePatient ? 'View in Patient Dashboard' : 'Sign In to Manage Booking'}</span>
-                <ArrowRight className="w-4 h-4" />
+                Book Another Appointment
               </button>
               <button
                 type="button"
-                onClick={handleBookAnother}
-                className="px-5 py-2.5 text-sm font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                onClick={() => onNavigate('/')}
+                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                Book Another Appointment
+                <span>Return Home</span>
+                <ArrowRight className="w-4 h-4" />
               </button>
             </div>
           </div>
@@ -260,6 +281,7 @@ export function AppointmentPage({
                       id="apt-name"
                       type="text"
                       required
+                      maxLength={100}
                       value={patientName}
                       onChange={(e) => setPatientName(e.target.value)}
                       placeholder="Enter patient full name"
@@ -291,7 +313,7 @@ export function AppointmentPage({
                     <select
                       id="apt-gender"
                       value={gender}
-                      onChange={(e) => setGender(e.target.value)}
+                      onChange={(e) => setGender(e.target.value as GenderOption)}
                       className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-teal-700"
                     >
                       <option value="Female">Female</option>
@@ -309,6 +331,7 @@ export function AppointmentPage({
                       id="apt-email"
                       type="email"
                       required
+                      maxLength={150}
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="you@example.com"
@@ -324,6 +347,7 @@ export function AppointmentPage({
                       id="apt-phone"
                       type="tel"
                       required
+                      maxLength={30}
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
                       placeholder="Enter your mobile or phone number"
@@ -461,6 +485,7 @@ export function AppointmentPage({
                   <textarea
                     id="apt-notes"
                     rows={3}
+                    maxLength={1000}
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
                     placeholder="Share duration of symptoms, allergies, or preferred confidentiality note..."
@@ -475,10 +500,11 @@ export function AppointmentPage({
                 </p>
                 <button
                   type="submit"
-                  className="inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  disabled={submitting}
+                  className="inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   <Calendar className="w-4 h-4" />
-                  <span>Confirm Appointment Booking</span>
+                  <span>{submitting ? 'Saving Booking...' : 'Confirm Appointment Booking'}</span>
                 </button>
               </div>
             </form>
@@ -506,7 +532,8 @@ export function AppointmentPage({
                     <div>
                       <p className="font-medium text-slate-900">Confidential Care</p>
                       <p className="text-xs mt-0.5">
-                        Venereal disease and cosmetic consultations are handled with strict privacy.
+                        Patient booking details are protected and accessible only to the clinic
+                        administrator.
                       </p>
                     </div>
                   </div>
@@ -514,17 +541,17 @@ export function AppointmentPage({
               </div>
 
               <div className="bg-white rounded-xl border border-slate-200 p-6 space-y-3">
-                <h3 className="text-sm font-bold text-slate-900">Manage Bookings Online</h3>
+                <h3 className="text-sm font-bold text-slate-900">Patient Profile Portal</h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Register or sign in using the same email address to track appointment confirmations,
-                  reschedule slots, or review visit history in your Patient Dashboard.
+                  Sign in with Google to save your personal details and known allergies for quicker
+                  future clinic consultations.
                 </p>
                 <button
                   type="button"
-                  onClick={() => onNavigate(activePatient ? '/patient-dashboard' : '/register')}
+                  onClick={() => onNavigate(activePatient ? '/patient-dashboard' : '/login')}
                   className="text-xs font-semibold text-teal-800 hover:text-teal-950 inline-flex items-center gap-1"
                 >
-                  <span>{activePatient ? 'Open Patient Dashboard' : 'Create Patient Account'}</span>
+                  <span>{activePatient ? 'Open Patient Dashboard' : 'Open Patient Portal'}</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>

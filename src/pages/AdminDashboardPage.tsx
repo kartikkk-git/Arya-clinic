@@ -1,34 +1,37 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { User } from 'firebase/auth';
 import {
   CalendarClock,
   CheckCircle2,
   Download,
   Home,
   LayoutDashboard,
-  Lock,
+  LogIn,
+  LogOut,
   Mail,
   Menu,
   Search,
   Settings,
   Shield,
+  ShieldAlert,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
 import {
-  deleteAppointment,
-  deleteInquiry,
-  getAppointments,
-  getClinicSettings,
-  getInquiries,
-  getPatients,
-  isAdminUnlocked,
-  lockAdminSession,
-  saveClinicSettings,
-  updateAppointmentStatus,
-  updateInquiryStatus,
-  verifyAdminPasscode,
-} from '../data/storage';
+  ADMIN_PRIMARY_EMAIL,
+  checkIsAdminUser,
+  deleteAppointmentInFirestore,
+  deleteInquiryInFirestore,
+  loadPatientsForAdmin,
+  saveClinicSettingsToFirestore,
+  signInWithGooglePopup,
+  signOutFirebase,
+  subscribeAppointmentsRealtime,
+  subscribeInquiriesRealtime,
+  updateAppointmentInFirestore,
+  updateInquiryInFirestore,
+} from '../data/firestoreService';
 import {
   AppointmentRecord,
   AppointmentStatus,
@@ -41,6 +44,9 @@ import {
 import { BrandMark } from '../components/BrandMark';
 
 interface AdminDashboardPageProps {
+  authReady: boolean;
+  firebaseUser: User | null;
+  clinicSettings: ClinicSettings;
   onNavigate: (route: RoutePath) => void;
   onSettingsUpdated: (settings: ClinicSettings) => void;
 }
@@ -61,20 +67,28 @@ const INQUIRY_TEXT_COLOR: Record<InquiryStatus, string> = {
 };
 
 export function AdminDashboardPage({
+  authReady,
+  firebaseUser,
+  clinicSettings,
   onNavigate,
   onSettingsUpdated,
 }: AdminDashboardPageProps) {
-  const [unlocked, setUnlocked] = useState<boolean>(() => isAdminUnlocked());
-  const [passcodeInput, setPasscodeInput] = useState('');
+  const [adminCheckLoading, setAdminCheckLoading] = useState(true);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const [appointments, setAppointments] = useState<AppointmentRecord[]>(() => getAppointments());
-  const [inquiries, setInquiries] = useState<ContactInquiry[]>(() => getInquiries());
-  const [patients] = useState<PatientAccount[]>(() => getPatients());
-  const [settingsForm, setSettingsForm] = useState<ClinicSettings>(() => getClinicSettings());
+  const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
+  const [inquiries, setInquiries] = useState<ContactInquiry[]>([]);
+  const [patients, setPatients] = useState<PatientAccount[]>([]);
+  const [loadingPatients, setLoadingPatients] = useState(false);
+  const [realtimeError, setRealtimeError] = useState('');
+
+  const [settingsForm, setSettingsForm] = useState<ClinicSettings>(clinicSettings);
+  const [savingSettings, setSavingSettings] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
 
   // Filters
@@ -87,27 +101,83 @@ export function AdminDashboardPage({
   const [editingInqId, setEditingInqId] = useState<string | null>(null);
   const [inqNoteDraft, setInqNoteDraft] = useState('');
 
-  const handlePasscodeSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  useEffect(() => {
+    setSettingsForm(clinicSettings);
+  }, [clinicSettings]);
+
+  // Verify admin authorization once auth is ready
+  useEffect(() => {
+    let active = true;
+    if (!authReady) return;
+    setAdminCheckLoading(true);
+    checkIsAdminUser(firebaseUser)
+      .then((allowed) => {
+        if (active) {
+          setIsAdmin(allowed);
+          setAdminCheckLoading(false);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setIsAdmin(false);
+          setAdminCheckLoading(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [authReady, firebaseUser]);
+
+  // Live Firestore subscriptions for appointments and inquiries (strictly gated on authReady && isAdmin)
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !isAdmin) return;
+    setRealtimeError('');
+
+    const unsubAppointments = subscribeAppointmentsRealtime(
+      (list) => setAppointments(list),
+      () => setRealtimeError('Unable to stream appointments in real time.')
+    );
+
+    const unsubInquiries = subscribeInquiriesRealtime(
+      (list) => setInquiries(list),
+      () => setRealtimeError('Unable to stream inquiries in real time.')
+    );
+
+    setLoadingPatients(true);
+    loadPatientsForAdmin()
+      .then((list) => setPatients(list))
+      .catch(() => setPatients([]))
+      .finally(() => setLoadingPatients(false));
+
+    return () => {
+      unsubAppointments();
+      unsubInquiries();
+    };
+  }, [authReady, firebaseUser, isAdmin]);
+
+  const handleAdminSignIn = async () => {
+    if (signingIn) return;
     setAuthError('');
-    if (!passcodeInput.trim()) {
-      setAuthError('Enter the clinic admin passcode to continue.');
-      return;
-    }
-    if (verifyAdminPasscode(passcodeInput)) {
-      setUnlocked(true);
-      setPasscodeInput('');
-      setAppointments(getAppointments());
-      setInquiries(getInquiries());
-    } else {
-      setAuthError('Invalid admin passcode. Access denied.');
+    setSigningIn(true);
+    try {
+      await signInWithGooglePopup();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('popup-closed-by-user')) {
+        setAuthError('Sign-in window was closed before completing authentication.');
+      } else {
+        setAuthError('Unable to sign in with Google. Please check popup permissions and try again.');
+      }
+    } finally {
+      setSigningIn(false);
     }
   };
 
-  const handleLockPanel = () => {
-    lockAdminSession();
-    setUnlocked(false);
-    setPasscodeInput('');
+  const handleSignOut = async () => {
+    await signOutFirebase();
+    setIsAdmin(false);
+    setAppointments([]);
+    setInquiries([]);
   };
 
   const stats = useMemo(() => {
@@ -119,9 +189,8 @@ export function AdminDashboardPage({
       pending,
       confirmed,
       openInquiries,
-      totalPatients: patients.length,
     };
-  }, [appointments, inquiries, patients]);
+  }, [appointments, inquiries]);
 
   const filteredAppointments = useMemo(() => {
     const q = aptSearch.trim().toLowerCase();
@@ -129,7 +198,7 @@ export function AdminDashboardPage({
       const matchStatus = aptStatusFilter === 'All' || apt.status === aptStatusFilter;
       const matchQuery =
         !q ||
-        apt.id.toLowerCase().includes(q) ||
+        apt.bookingRef.toLowerCase().includes(q) ||
         apt.patientName.toLowerCase().includes(q) ||
         apt.serviceCategory.toLowerCase().includes(q) ||
         apt.treatmentName.toLowerCase().includes(q);
@@ -141,32 +210,35 @@ export function AdminDashboardPage({
     return inquiries.filter((inq) => inqFilter === 'All' || inq.status === inqFilter);
   }, [inquiries, inqFilter]);
 
-  const handleStatusUpdate = (id: string, status: AppointmentStatus) => {
-    setAppointments(updateAppointmentStatus(id, status));
+  const handleStatusUpdate = async (id: string, status: AppointmentStatus) => {
+    await updateAppointmentInFirestore(id, { status });
   };
 
-  const handleSaveDoctorNote = (apt: AppointmentRecord) => {
-    setAppointments(updateAppointmentStatus(apt.id, apt.status, noteDraft.trim()));
+  const handleSaveDoctorNote = async (apt: AppointmentRecord) => {
+    await updateAppointmentInFirestore(apt.id, { doctorNotes: noteDraft.trim() });
     setEditingNoteId(null);
     setNoteDraft('');
   };
 
-  const handleDeleteAppointment = (id: string) => {
-    setAppointments(deleteAppointment(id));
+  const handleDeleteAppointment = async (id: string) => {
+    await deleteAppointmentInFirestore(id);
   };
 
-  const handleInquiryUpdate = (id: string, status: InquiryStatus, note?: string) => {
-    setInquiries(updateInquiryStatus(id, status, note));
+  const handleInquiryUpdate = async (id: string, status: InquiryStatus) => {
+    await updateInquiryInFirestore(id, { status });
   };
 
-  const handleSaveInquiryNote = (inq: ContactInquiry) => {
-    setInquiries(updateInquiryStatus(inq.id, inq.status === 'New' ? 'Reviewed' : inq.status, inqNoteDraft.trim()));
+  const handleSaveInquiryNote = async (inq: ContactInquiry) => {
+    await updateInquiryInFirestore(inq.id, {
+      status: inq.status === 'New' ? 'Reviewed' : inq.status,
+      adminNote: inqNoteDraft.trim(),
+    });
     setEditingInqId(null);
     setInqNoteDraft('');
   };
 
-  const handleDeleteInquiry = (id: string) => {
-    setInquiries(deleteInquiry(id));
+  const handleDeleteInquiry = async (id: string) => {
+    await deleteInquiryInFirestore(id);
   };
 
   const handleExportCSV = () => {
@@ -184,7 +256,7 @@ export function AdminDashboardPage({
       'Status',
     ];
     const rows = filteredAppointments.map((a) => [
-      a.id,
+      a.bookingRef,
       `"${a.patientName.replace(/"/g, '""')}"`,
       String(a.age),
       a.gender,
@@ -208,16 +280,36 @@ export function AdminDashboardPage({
     URL.revokeObjectURL(url);
   };
 
-  const handleSaveSettings = (e: React.FormEvent) => {
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    const updated = saveClinicSettings(settingsForm);
-    onSettingsUpdated(updated);
-    setSettingsSaved(true);
-    setTimeout(() => setSettingsSaved(false), 3000);
+    if (savingSettings) return;
+    setSavingSettings(true);
+    try {
+      const updated = await saveClinicSettingsToFirestore(settingsForm);
+      onSettingsUpdated(updated);
+      setSettingsSaved(true);
+      setTimeout(() => setSettingsSaved(false), 3000);
+    } finally {
+      setSavingSettings(false);
+    }
   };
 
-  // Password Prompt Gate before showing Admin Dashboard
-  if (!unlocked) {
+  // Loading state while verifying Firebase Auth session
+  if (!authReady || adminCheckLoading) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white rounded-xl border border-slate-200 p-8 text-center space-y-3">
+          <Shield className="w-8 h-8 text-teal-700 mx-auto" />
+          <p className="text-sm font-semibold text-slate-900">
+            Verifying clinic administrator session...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // Firebase Auth Gate: Not signed in
+  if (!firebaseUser) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
         <div className="w-full max-w-md bg-white rounded-xl border border-slate-200 p-7 sm:p-8 space-y-6">
@@ -226,16 +318,15 @@ export function AdminDashboardPage({
               <Shield className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-lg font-bold text-slate-900">Restricted Admin Access</h1>
-              <p className="text-xs text-slate-500">
-                Arya Skin, Cosmetic and Laser Clinic
-              </p>
+              <h1 className="text-lg font-bold text-slate-900">Admin Sign In Required</h1>
+              <p className="text-xs text-slate-500">Arya Skin, Cosmetic and Laser Clinic</p>
             </div>
           </div>
 
           <p className="text-sm text-slate-600 leading-relaxed">
-            This administration console is hidden from public navigation. Enter the clinic
-            administrator password to view appointments and patient inquiries.
+            This administration dashboard is protected by Firebase Authentication. Sign in with
+            your authorized clinic administrator Google account to view real-time bookings and
+            patient inquiries.
           </p>
 
           {authError && (
@@ -247,32 +338,15 @@ export function AdminDashboardPage({
             </div>
           )}
 
-          <form onSubmit={handlePasscodeSubmit} className="space-y-4">
-            <div>
-              <label
-                htmlFor="admin-passcode"
-                className="block text-sm font-medium text-slate-700 mb-1.5"
-              >
-                Administrator Password
-              </label>
-              <input
-                id="admin-passcode"
-                type="password"
-                autoFocus
-                value={passcodeInput}
-                onChange={(e) => setPasscodeInput(e.target.value)}
-                placeholder="Enter admin password"
-                className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-teal-700"
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
-            >
-              Unlock Admin Dashboard
-            </button>
-          </form>
+          <button
+            type="button"
+            disabled={signingIn}
+            onClick={handleAdminSignIn}
+            className="w-full py-3 px-4 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-lg transition-colors inline-flex items-center justify-center gap-2"
+          >
+            <LogIn className="w-4 h-4" />
+            <span>{signingIn ? 'Signing in...' : 'Sign in with Google'}</span>
+          </button>
 
           <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
             <button
@@ -281,6 +355,49 @@ export function AdminDashboardPage({
               className="font-medium text-slate-600 hover:text-slate-900"
             >
               Return to Public Website
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Firebase Auth Gate: Signed in, but NOT the authorized admin account
+  if (!isAdmin) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white rounded-xl border border-slate-200 p-7 sm:p-8 space-y-5">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-lg bg-red-50 text-red-700 flex items-center justify-center shrink-0">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold text-slate-900">Access Restricted</h1>
+              <p className="text-xs text-slate-500">Administrator authorization required</p>
+            </div>
+          </div>
+
+          <p className="text-sm text-slate-600 leading-relaxed">
+            You are signed in as{' '}
+            <strong className="font-semibold text-slate-900">{firebaseUser.email}</strong>, which
+            does not have clinic administrator access. Please sign in with the authorized admin
+            account ({ADMIN_PRIMARY_EMAIL}).
+          </p>
+
+          <div className="flex flex-col sm:flex-row gap-3 pt-2">
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="flex-1 py-2.5 px-4 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
+            >
+              Switch Account
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('/')}
+              className="flex-1 py-2.5 px-4 text-sm font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors"
+            >
+              Public Website
             </button>
           </div>
         </div>
@@ -365,7 +482,8 @@ export function AdminDashboardPage({
           ))}
         </nav>
 
-        <div className="p-4 border-t border-slate-800 space-y-1.5">
+        <div className="p-4 border-t border-slate-800 space-y-2">
+          <p className="px-2 text-xs text-slate-400 truncate">{firebaseUser.email}</p>
           <button
             type="button"
             onClick={() => onNavigate('/')}
@@ -376,11 +494,11 @@ export function AdminDashboardPage({
           </button>
           <button
             type="button"
-            onClick={handleLockPanel}
+            onClick={handleSignOut}
             className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-slate-900 hover:text-white"
           >
-            <Lock className="w-4 h-4" />
-            <span>Lock Admin Panel</span>
+            <LogOut className="w-4 h-4" />
+            <span>Sign Out</span>
           </button>
         </div>
       </aside>
@@ -413,6 +531,15 @@ export function AdminDashboardPage({
         </header>
 
         <main className="flex-1 p-4 sm:p-8 max-w-6xl w-full mx-auto space-y-8">
+          {realtimeError && (
+            <div
+              role="alert"
+              className="p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800 font-medium"
+            >
+              {realtimeError}
+            </div>
+          )}
+
           {activeTab === 'overview' && (
             <>
               <div>
@@ -430,7 +557,7 @@ export function AdminDashboardPage({
                   <p className="font-[family-name:var(--font-mono)] text-3xl font-semibold text-slate-900 mt-2 tabular-nums">
                     {stats.totalAppointments}
                   </p>
-                  <p className="text-xs text-slate-500 mt-1">All recorded bookings</p>
+                  <p className="text-xs text-slate-500 mt-1">Synced live via Firestore</p>
                 </div>
                 <div className="bg-white rounded-xl border border-slate-200 p-5">
                   <p className="text-xs font-medium text-slate-500">Pending Review</p>
@@ -457,7 +584,6 @@ export function AdminDashboardPage({
                 </div>
               </div>
 
-              {/* Recent Appointments + Recent Inquiries */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 <div className="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-6">
                   <div className="flex items-center justify-between pb-4 border-b border-slate-100">
@@ -470,31 +596,37 @@ export function AdminDashboardPage({
                       Manage all
                     </button>
                   </div>
-                  <div className="divide-y divide-slate-100">
-                    {appointments.slice(0, 5).map((apt) => (
-                      <div
-                        key={apt.id}
-                        className="py-3.5 flex items-center justify-between gap-4 text-sm"
-                      >
-                        <div className="min-w-0">
-                          <p className="font-semibold text-slate-900 truncate">
-                            {apt.patientName}
-                          </p>
-                          <p className="text-xs text-slate-500 truncate">
-                            {apt.serviceCategory} · {apt.treatmentName}
-                          </p>
+                  {appointments.length === 0 ? (
+                    <p className="py-8 text-sm text-slate-500 text-center">
+                      No appointments recorded yet. New visitor bookings appear here automatically.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {appointments.slice(0, 5).map((apt) => (
+                        <div
+                          key={apt.id}
+                          className="py-3.5 flex items-center justify-between gap-4 text-sm"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">
+                              {apt.patientName}
+                            </p>
+                            <p className="text-xs text-slate-500 truncate">
+                              {apt.serviceCategory} · {apt.treatmentName}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="font-[family-name:var(--font-mono)] text-xs text-slate-800 tabular-nums">
+                              {apt.preferredDate} · {apt.timeSlot}
+                            </p>
+                            <p className={`text-xs font-semibold ${STATUS_TEXT_COLOR[apt.status]}`}>
+                              {apt.status}
+                            </p>
+                          </div>
                         </div>
-                        <div className="text-right shrink-0">
-                          <p className="font-[family-name:var(--font-mono)] text-xs text-slate-800 tabular-nums">
-                            {apt.preferredDate} · {apt.timeSlot}
-                          </p>
-                          <p className={`text-xs font-semibold ${STATUS_TEXT_COLOR[apt.status]}`}>
-                            {apt.status}
-                          </p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="lg:col-span-5 bg-white rounded-xl border border-slate-200 p-6">
@@ -508,24 +640,32 @@ export function AdminDashboardPage({
                       View all
                     </button>
                   </div>
-                  <div className="divide-y divide-slate-100">
-                    {inquiries.slice(0, 4).map((inq) => (
-                      <div key={inq.id} className="py-3.5 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="text-sm font-semibold text-slate-900 truncate">
-                            {inq.fullName}
+                  {inquiries.length === 0 ? (
+                    <p className="py-8 text-sm text-slate-500 text-center">
+                      No contact inquiries submitted yet.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {inquiries.slice(0, 4).map((inq) => (
+                        <div key={inq.id} className="py-3.5 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-sm font-semibold text-slate-900 truncate">
+                              {inq.fullName}
+                            </p>
+                            <span
+                              className={`text-xs font-semibold ${INQUIRY_TEXT_COLOR[inq.status]}`}
+                            >
+                              {inq.status}
+                            </span>
+                          </div>
+                          <p className="text-xs font-medium text-slate-700 truncate">
+                            {inq.subject}
                           </p>
-                          <span className={`text-xs font-semibold ${INQUIRY_TEXT_COLOR[inq.status]}`}>
-                            {inq.status}
-                          </span>
+                          <p className="text-xs text-slate-500 line-clamp-2">{inq.message}</p>
                         </div>
-                        <p className="text-xs font-medium text-slate-700 truncate">
-                          {inq.subject}
-                        </p>
-                        <p className="text-xs text-slate-500 line-clamp-2">{inq.message}</p>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             </>
@@ -536,7 +676,7 @@ export function AdminDashboardPage({
               <div>
                 <h1 className="text-2xl font-bold text-slate-900">Appointments Manager</h1>
                 <p className="text-sm text-slate-600 mt-1">
-                  Confirm incoming bookings, update visit completion, and add clinic notes.
+                  Real-time bookings across all devices. Confirm, update, or remove entries.
                 </p>
               </div>
 
@@ -584,7 +724,7 @@ export function AdminDashboardPage({
                         <div className="space-y-1.5">
                           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                             <span className="font-[family-name:var(--font-mono)] font-medium text-slate-800">
-                              {apt.id}
+                              {apt.bookingRef}
                             </span>
                             <span aria-hidden="true">·</span>
                             <span className={`font-semibold ${STATUS_TEXT_COLOR[apt.status]}`}>
@@ -623,7 +763,7 @@ export function AdminDashboardPage({
                           {apt.status !== 'Confirmed' && apt.status !== 'Completed' && (
                             <button
                               type="button"
-                              onClick={() => handleStatusUpdate(apt.id, 'Confirmed')}
+                              onClick={() => void handleStatusUpdate(apt.id, 'Confirmed')}
                               className="px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md"
                             >
                               Confirm
@@ -632,7 +772,7 @@ export function AdminDashboardPage({
                           {apt.status !== 'Completed' && (
                             <button
                               type="button"
-                              onClick={() => handleStatusUpdate(apt.id, 'Completed')}
+                              onClick={() => void handleStatusUpdate(apt.id, 'Completed')}
                               className="px-3 py-1.5 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md"
                             >
                               Mark Completed
@@ -641,7 +781,7 @@ export function AdminDashboardPage({
                           {apt.status !== 'Cancelled' && (
                             <button
                               type="button"
-                              onClick={() => handleStatusUpdate(apt.id, 'Cancelled')}
+                              onClick={() => void handleStatusUpdate(apt.id, 'Cancelled')}
                               className="px-3 py-1.5 text-xs font-semibold text-red-700 border border-red-200 hover:bg-red-50 rounded-md"
                             >
                               Cancel
@@ -659,8 +799,8 @@ export function AdminDashboardPage({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeleteAppointment(apt.id)}
-                            aria-label={`Delete appointment ${apt.id}`}
+                            onClick={() => void handleDeleteAppointment(apt.id)}
+                            aria-label={`Delete appointment ${apt.bookingRef}`}
                             className="p-1.5 text-slate-400 hover:text-red-700 rounded-md"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -672,15 +812,16 @@ export function AdminDashboardPage({
                         <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row gap-3">
                           <input
                             type="text"
+                            maxLength={1000}
                             value={noteDraft}
                             onChange={(e) => setNoteDraft(e.target.value)}
-                            placeholder="Add doctor or reception desk note visible to the patient..."
+                            placeholder="Add clinical or reception desk note..."
                             className="flex-1 px-3 py-2 text-sm rounded-md border border-slate-300 bg-white"
                           />
                           <div className="flex items-center gap-2 shrink-0">
                             <button
                               type="button"
-                              onClick={() => handleSaveDoctorNote(apt)}
+                              onClick={() => void handleSaveDoctorNote(apt)}
                               className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md"
                             >
                               Save Note
@@ -707,7 +848,7 @@ export function AdminDashboardPage({
               <div>
                 <h1 className="text-2xl font-bold text-slate-900">Contact Inquiries</h1>
                 <p className="text-sm text-slate-600 mt-1">
-                  Review questions submitted via the Contact page and track clinic responses.
+                  Real-time messages submitted through the Contact page.
                 </p>
               </div>
 
@@ -740,7 +881,7 @@ export function AdminDashboardPage({
                         <div className="space-y-1">
                           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                             <span className="font-[family-name:var(--font-mono)] text-slate-800">
-                              {inq.id}
+                              {inq.inquiryRef}
                             </span>
                             <span aria-hidden="true">·</span>
                             <span className={`font-semibold ${INQUIRY_TEXT_COLOR[inq.status]}`}>
@@ -767,7 +908,7 @@ export function AdminDashboardPage({
                           {inq.status === 'New' && (
                             <button
                               type="button"
-                              onClick={() => handleInquiryUpdate(inq.id, 'Reviewed')}
+                              onClick={() => void handleInquiryUpdate(inq.id, 'Reviewed')}
                               className="px-3 py-1.5 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md"
                             >
                               Mark Reviewed
@@ -776,7 +917,7 @@ export function AdminDashboardPage({
                           {inq.status !== 'Replied' && (
                             <button
                               type="button"
-                              onClick={() => handleInquiryUpdate(inq.id, 'Replied')}
+                              onClick={() => void handleInquiryUpdate(inq.id, 'Replied')}
                               className="px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md"
                             >
                               Mark Replied
@@ -794,8 +935,8 @@ export function AdminDashboardPage({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeleteInquiry(inq.id)}
-                            aria-label={`Delete inquiry ${inq.id}`}
+                            onClick={() => void handleDeleteInquiry(inq.id)}
+                            aria-label={`Delete inquiry ${inq.inquiryRef}`}
                             className="p-1.5 text-slate-400 hover:text-red-700 rounded-md"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -807,6 +948,7 @@ export function AdminDashboardPage({
                         <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row gap-3">
                           <input
                             type="text"
+                            maxLength={1000}
                             value={inqNoteDraft}
                             onChange={(e) => setInqNoteDraft(e.target.value)}
                             placeholder="Record follow-up or reply note..."
@@ -815,7 +957,7 @@ export function AdminDashboardPage({
                           <div className="flex items-center gap-2 shrink-0">
                             <button
                               type="button"
-                              onClick={() => handleSaveInquiryNote(inq)}
+                              onClick={() => void handleSaveInquiryNote(inq)}
                               className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md"
                             >
                               Save Note
@@ -842,55 +984,59 @@ export function AdminDashboardPage({
               <div>
                 <h1 className="text-2xl font-bold text-slate-900">Registered Patients</h1>
                 <p className="text-sm text-slate-600 mt-1">
-                  Patient accounts registered on the portal and their visit counts.
+                  Patient portal profiles stored securely in Firestore.
                 </p>
               </div>
 
               <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
-                    <tr>
-                      <th className="py-3 px-5">Patient ID</th>
-                      <th className="py-3 px-5">Name</th>
-                      <th className="py-3 px-5">Email &amp; Contact</th>
-                      <th className="py-3 px-5">Age / Gender</th>
-                      <th className="py-3 px-5">Allergies</th>
-                      <th className="py-3 px-5 text-right">Bookings</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {patients.map((pat) => {
-                      const bookingCount = appointments.filter(
-                        (a) =>
-                          a.patientId === pat.id ||
-                          a.email.toLowerCase() === pat.email.toLowerCase()
-                      ).length;
-                      return (
-                        <tr key={pat.id} className="hover:bg-slate-50/70">
-                          <td className="py-3.5 px-5 font-[family-name:var(--font-mono)] text-xs text-slate-700">
-                            {pat.id}
-                          </td>
-                          <td className="py-3.5 px-5 font-semibold text-slate-900">
-                            {pat.fullName}
-                          </td>
-                          <td className="py-3.5 px-5 text-xs text-slate-600">
-                            <div>{pat.email}</div>
-                            <div className="text-slate-400">{pat.phone}</div>
-                          </td>
-                          <td className="py-3.5 px-5 text-slate-700 tabular-nums">
-                            {pat.age} · {pat.gender}
-                          </td>
-                          <td className="py-3.5 px-5 text-xs text-slate-600">
-                            {pat.allergies || 'None reported'}
-                          </td>
-                          <td className="py-3.5 px-5 text-right font-[family-name:var(--font-mono)] font-medium text-slate-900 tabular-nums">
-                            {bookingCount}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                {loadingPatients ? (
+                  <p className="p-8 text-sm text-slate-500 text-center">Loading patient profiles...</p>
+                ) : patients.length === 0 ? (
+                  <p className="p-8 text-sm text-slate-500 text-center">
+                    No registered patient profiles yet.
+                  </p>
+                ) : (
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                      <tr>
+                        <th className="py-3 px-5">Name</th>
+                        <th className="py-3 px-5">Email &amp; Contact</th>
+                        <th className="py-3 px-5">Age / Gender</th>
+                        <th className="py-3 px-5">Allergies</th>
+                        <th className="py-3 px-5 text-right">Bookings</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {patients.map((pat) => {
+                        const bookingCount = appointments.filter(
+                          (a) =>
+                            a.patientUid === pat.uid ||
+                            a.email.toLowerCase() === pat.email.toLowerCase()
+                        ).length;
+                        return (
+                          <tr key={pat.uid} className="hover:bg-slate-50/70">
+                            <td className="py-3.5 px-5 font-semibold text-slate-900">
+                              {pat.fullName}
+                            </td>
+                            <td className="py-3.5 px-5 text-xs text-slate-600">
+                              <div>{pat.email}</div>
+                              <div className="text-slate-400">{pat.phone || 'Not provided'}</div>
+                            </td>
+                            <td className="py-3.5 px-5 text-slate-700 tabular-nums">
+                              {pat.age} · {pat.gender}
+                            </td>
+                            <td className="py-3.5 px-5 text-xs text-slate-600">
+                              {pat.allergies || 'None reported'}
+                            </td>
+                            <td className="py-3.5 px-5 text-right font-[family-name:var(--font-mono)] font-medium text-slate-900 tabular-nums">
+                              {bookingCount}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
               </div>
             </div>
           )}
@@ -900,8 +1046,8 @@ export function AdminDashboardPage({
               <div>
                 <h1 className="text-2xl font-bold text-slate-900">Clinic Details &amp; Settings</h1>
                 <p className="text-sm text-slate-600 mt-1">
-                  Update official clinic address, reception telephone, email, OPD schedule, map pin
-                  coordinates, and admin password. Changes apply across the public website immediately.
+                  Update official clinic address, reception telephone, email, OPD schedule, and map
+                  coordinates in Firestore. Changes sync across all visitors immediately.
                 </p>
               </div>
 
@@ -912,7 +1058,7 @@ export function AdminDashboardPage({
                 {settingsSaved && (
                   <div className="p-3.5 rounded-lg bg-teal-50 border border-teal-200 text-sm text-teal-900 flex items-center gap-2 font-medium">
                     <CheckCircle2 className="w-4 h-4 text-teal-700" />
-                    <span>Clinic settings updated across the website.</span>
+                    <span>Clinic settings saved to Firestore.</span>
                   </div>
                 )}
 
@@ -923,6 +1069,7 @@ export function AdminDashboardPage({
                     </label>
                     <input
                       type="text"
+                      maxLength={120}
                       value={settingsForm.locationLabel}
                       onChange={(e) =>
                         setSettingsForm({ ...settingsForm, locationLabel: e.target.value })
@@ -936,6 +1083,7 @@ export function AdminDashboardPage({
                     </label>
                     <textarea
                       rows={2}
+                      maxLength={300}
                       value={settingsForm.addressLine}
                       onChange={(e) =>
                         setSettingsForm({ ...settingsForm, addressLine: e.target.value })
@@ -949,6 +1097,7 @@ export function AdminDashboardPage({
                     </label>
                     <input
                       type="text"
+                      maxLength={200}
                       value={settingsForm.receptionContact}
                       onChange={(e) =>
                         setSettingsForm({ ...settingsForm, receptionContact: e.target.value })
@@ -962,6 +1111,7 @@ export function AdminDashboardPage({
                     </label>
                     <input
                       type="text"
+                      maxLength={150}
                       value={settingsForm.clinicEmail}
                       onChange={(e) =>
                         setSettingsForm({ ...settingsForm, clinicEmail: e.target.value })
@@ -975,6 +1125,7 @@ export function AdminDashboardPage({
                     </label>
                     <input
                       type="text"
+                      maxLength={120}
                       value={settingsForm.opdMorningHours}
                       onChange={(e) =>
                         setSettingsForm({ ...settingsForm, opdMorningHours: e.target.value })
@@ -988,6 +1139,7 @@ export function AdminDashboardPage({
                     </label>
                     <input
                       type="text"
+                      maxLength={120}
                       value={settingsForm.opdEveningHours}
                       onChange={(e) =>
                         setSettingsForm({ ...settingsForm, opdEveningHours: e.target.value })
@@ -1029,27 +1181,15 @@ export function AdminDashboardPage({
                       className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 text-slate-900 tabular-nums focus:outline-none focus:border-teal-700"
                     />
                   </div>
-                  <div className="sm:col-span-2 pt-3 border-t border-slate-100">
-                    <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                      Admin Panel Access Password
-                    </label>
-                    <input
-                      type="text"
-                      value={settingsForm.adminPasscode}
-                      onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, adminPasscode: e.target.value })
-                      }
-                      className="w-full max-w-sm px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 text-slate-900 font-[family-name:var(--font-mono)] focus:outline-none focus:border-teal-700"
-                    />
-                  </div>
                 </div>
 
                 <div className="pt-2">
                   <button
                     type="submit"
-                    className="px-6 py-2.5 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
+                    disabled={savingSettings}
+                    className="px-6 py-2.5 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-lg transition-colors"
                   >
-                    Save Clinic Settings
+                    {savingSettings ? 'Saving...' : 'Save Clinic Settings'}
                   </button>
                 </div>
               </form>
